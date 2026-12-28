@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import HTMLFlipBook from 'react-pageflip' // gives the page-turn animation
 import * as pdfjs from 'pdfjs-dist'
+import 'pdfjs-dist/web/pdf_viewer.css' // styles for the selectable text
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
@@ -16,6 +17,63 @@ export default function Reader({ book, onSave, onClose }) {
   const marks = useRef([]) // the bookmark tab on each page
   const busy = useRef(false) // true while flipping to a bookmark
   const [ready, setReady] = useState(false) // true once the pages exist
+
+  const press = useRef(0) // time of the last mouse press, to spot a double click
+  const clickTimer = useRef(null) // a single click waits a moment before turning
+
+  // on words: drag or Shift + click selects. On blank paper: drag or hold pulls the page.
+  function handlePress(e) {
+    if (e.button !== 0 || !e.target.closest('.page') || busy.current) return
+    clearTimeout(clickTimer.current) // a second click cancels the page turn
+    if (e.shiftKey) return // let the browser stretch the selection to here
+
+    const onText = e.target.matches('.textLayer span')
+    const hadSelection = window.getSelection().toString() !== ''
+    const isDouble = Date.now() - press.current < 350
+    press.current = Date.now()
+    if (onText && isDouble) return // the browser selects the word
+
+    if (!onText) {
+      e.preventDefault() // dragging blank paper should not highlight anything
+      window.getSelection().removeAllRanges()
+    }
+
+    const book3d = flip.current.pageFlip()
+    const box = book3d.getUI().getDistElement().getBoundingClientRect()
+    const spot = (ev) => ({ x: ev.clientX - box.left, y: ev.clientY - box.top })
+    const start = { x: e.clientX, y: e.clientY }
+    let moved = false
+    let pulling = false
+    const pull = () => {
+      if (pulling || onText) return // never pull the page from on top of words
+      pulling = true
+      book3d.startUserTouch(spot(e))
+    }
+    const holdTimer = setTimeout(pull, 250)
+    const move = (ev) => {
+      if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 6) {
+        moved = true
+        pull()
+      }
+      if (pulling) book3d.userMove(spot(ev), false)
+    }
+    const release = (ev) => {
+      clearTimeout(holdTimer)
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', release)
+      window.removeEventListener('pointercancel', release)
+      if (pulling) return book3d.userStop(spot(ev))
+      // you were selecting, or clicking to remove a highlight: stay on this page
+      if (moved || hadSelection) return
+      clickTimer.current = setTimeout(() => {
+        if (spot(ev).x > box.width / 2) book3d.flipNext()
+        else book3d.flipPrev()
+      }, 300)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', release)
+    window.addEventListener('pointercancel', release)
+  }
 
   // open the PDF file
   useEffect(() => {
@@ -36,7 +94,22 @@ export default function Reader({ book, onSave, onClose }) {
       canvas.width = viewport.width
       canvas.height = viewport.height
       await pdfPage.render({ canvas, viewport }).promise
-      sheets.current[i]?.appendChild(canvas)
+
+      // a box with the same shape as the PDF page, holding the picture and the text
+      const size = pdfPage.getViewport({ scale: 1 })
+      const holder = document.createElement('div')
+      holder.className = 'holder'
+      holder.style.width = `min(100cqw, 100cqh * ${size.width / size.height})`
+      holder.style.aspectRatio = `${size.width} / ${size.height}`
+      const text = document.createElement('div')
+      text.className = 'textLayer' // invisible text placed on top of the picture
+      holder.append(canvas, text)
+      sheets.current[i]?.appendChild(holder)
+      // keeps the text lined up when the window is resized
+      new ResizeObserver(() => {
+        if (holder.clientWidth) holder.style.setProperty('--total-scale-factor', holder.clientWidth / size.width)
+      }).observe(holder)
+      await new pdfjs.TextLayer({ textContentSource: await pdfPage.getTextContent(), container: text, viewport: size }).render()
     }
   }
 
@@ -51,6 +124,7 @@ export default function Reader({ book, onSave, onClose }) {
       width={420} height={580} size="stretch"
       minWidth={200} maxWidth={1000} minHeight={276} maxHeight={1400}
       usePortrait={true} maxShadowOpacity={0.4}
+      useMouseEvents={false} // handlePress above controls the mouse instead
       flippingTime={500} // milliseconds for one page turn (the default was 1000)
       onInit={() => setReady(true)}
       onFlip={(e) => { setPage(e.data); drawPages(e.data) }}
@@ -155,8 +229,9 @@ export default function Reader({ book, onSave, onClose }) {
       {pdf && (
         <>
           <div className="stage">
-            <div className="cover">
+            <div className="cover" onPointerDown={handlePress}>
               {pages}
+              <span className="ribbon" />
               {rail('before')}
               {rail('after')}
             </div>

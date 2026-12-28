@@ -96,3 +96,11 @@ main { max-width: 1050px; }
 .ribbon::after { content: ""; position: absolute; top: 100%; left: -3px; width: 11px; height: 8px;
   background: repeating-linear-gradient(90deg, #b9965a 0 2px, transparent 2px 3px); }
 @media (max-width: 600px) { .cover { width: min(100% - 80px, (100dvh - 240px) * 0.724 + 64px); } }
+
+/* selectable text on top of each page */
+.cover { user-select: none; touch-action: none; }
+.holder .textLayer span { user-select: text; }
+.print { container-type: size; display: flex; align-items: center; justify-content: center; }
+.holder { position: relative; }
+.holder canvas { display: block; width: 100%; height: 100%; }
+.holder .textLayer { width: 100% !important; height: 100% !important; cursor: text; }
