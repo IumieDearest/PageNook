@@ -1,0 +1,14 @@
+{
+  "name": "pagenook",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite", "build": "vite build" },
+  "dependencies": {
+    "idb-keyval": "6.3.0",
+    "pdfjs-dist": "6.5.438",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-pageflip": "2.0.3"
+  },
+  "devDependencies": { "vite": "8.4.6", "@vitejs/plugin-react": "6.4.0" }
+}
