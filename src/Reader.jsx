@@ -13,6 +13,9 @@ export default function Reader({ book, onSave, onClose }) {
   const flip = useRef(null)
   const sheets = useRef([]) // the empty paper for each page
   const drawn = useRef(new Set()) // pages that are already drawn
+  const marks = useRef([]) // the bookmark tab on each page
+  const busy = useRef(false) // true while flipping to a bookmark
+  const [ready, setReady] = useState(false) // true once the pages exist
 
   // open the PDF file
   useEffect(() => {
@@ -25,10 +28,10 @@ export default function Reader({ book, onSave, onClose }) {
   // draws only the pages near the one you are reading, so big PDFs stay fast
   async function drawPages(current) {
     for (let i = current - 2; i <= current + 3; i++) {
-      if (i < 0 || i >= pdf.numPages || drawn.current.has(i)) continue
+      if (i < 1 || i > pdf.numPages || drawn.current.has(i)) continue
       drawn.current.add(i)
-      const pdfPage = await pdf.getPage(i + 1) // PDF.js counts from 1
-      const viewport = pdfPage.getViewport({ scale: 1.6 })
+      const pdfPage = await pdf.getPage(i)
+      const viewport = pdfPage.getViewport({ scale: 2 })
       const canvas = document.createElement('canvas')
       canvas.width = viewport.width
       canvas.height = viewport.height
@@ -46,37 +49,104 @@ export default function Reader({ book, onSave, onClose }) {
     <HTMLFlipBook
       ref={flip}
       width={420} height={580} size="stretch"
-      minWidth={280} maxWidth={480} minHeight={390} maxHeight={660}
+      minWidth={200} maxWidth={1000} minHeight={276} maxHeight={1400}
       usePortrait={true} maxShadowOpacity={0.4}
+      flippingTime={500} // milliseconds for one page turn (the default was 1000)
+      onInit={() => setReady(true)}
       onFlip={(e) => { setPage(e.data); drawPages(e.data) }}
     >
-      {Array.from({ length: pdf.numPages }, (_, i) => (
+      {Array.from({ length: pdf.numPages + 1 }, (_, i) => (
         <div className="page" key={i}>
-          <div className={i % 2 ? 'paper right' : 'paper left'} ref={(el) => (sheets.current[i] = el)} />
+          <div className={i % 2 ? 'paper right' : 'paper left'}>
+            <div className="print" ref={(el) => { sheets.current[i] = el }} />
+            <div className="mark" ref={(el) => { marks.current[i] = el }} />
+          </div>
         </div>
       ))}
     </HTMLFlipBook>
   ), [pdf])
 
-  function addBookmark() {
-    const others = book.bookmarks.filter((m) => m.page !== page)
-    const bookmarks = [...others, { page, name: name.trim() }].sort((a, b) => a.page - b.page)
+  // One sheet of paper has two sides: pages 1-2 are sheet 1, pages 3-4 are sheet 2...
+  const sheetOf = (n) => Math.ceil(n / 2)
+  const colorOf = (m) => m.color || COLORS[0]
+
+  // write each bookmark on BOTH sides of its sheet, so it turns with the page
+  useEffect(() => {
+    if (!ready) return
+    marks.current.forEach((el, i) => {
+      if (!el) return
+      const mark = i > 0 && book.bookmarks.find((m) => sheetOf(m.page + 1) === sheetOf(i))
+      el.style.display = mark ? 'block' : 'none'
+      if (mark) {
+        el.textContent = mark.name
+        el.style.background = colorOf(mark)
+        el.style.top = `${6 + (book.bookmarks.indexOf(mark) % 5) * 18}%`
+      }
+    })
+  }, [ready, book.bookmarks])
+
+  // the page to bookmark: the right-hand page (or the left one at the very end)
+  const target = pdf ? Math.min(page % 2 ? page : page + 1, pdf.numPages) : 1
+  const current = book.bookmarks.find((m) => sheetOf(m.page + 1) === sheetOf(target))
+
+  function toggleBookmark() {
+    const others = book.bookmarks.filter((m) => m !== current)
+    const added = { page: target - 1, name: name.trim(), color: COLORS[book.bookmarks.length % COLORS.length] }
+    const bookmarks = current ? others : [...others, added].sort((a, b) => a.page - b.page)
     onSave({ ...book, bookmarks })
     setName('')
   }
 
-  function jumpTo(target) {
-    flip.current.pageFlip().turnToPage(target)
-    setPage(target)
-    drawPages(target)
+  // flips quickly, one page at a time, until the bookmarked page is showing
+  async function jumpTo(n) {
+    if (busy.current) return
+    busy.current = true
+    const book3d = flip.current.pageFlip()
+    const goal = n - (n % 2) // left page of that spread
+    const forward = goal > book3d.getCurrentPageIndex()
+    let turns = Math.ceil(Math.abs(goal - book3d.getCurrentPageIndex()) / 2)
+
+    // very far away: skip ahead so there are at most 12 animated turns
+    if (turns > 12) {
+      book3d.turnToPage(goal + (forward ? -24 : 24))
+      turns = 12
+    }
+    drawPages(goal)
+    book3d.getSettings().flippingTime = 160 // fast
+    for (let t = 0; t < turns; t++) {
+      if (forward) book3d.flipNext()
+      else book3d.flipPrev()
+      await new Promise((done) => setTimeout(done, 200))
+    }
+    book3d.getSettings().flippingTime = 500 // back to normal
+    book3d.turnToPage(n) // makes sure we end on the right page
+    setPage(book3d.getCurrentPageIndex())
+    drawPages(goal)
+    busy.current = false
   }
+
+  // tabs beside the pages for sheets that are not currently showing
+  const rail = (side) => (
+    <div className={`tabs ${side}`}>
+      {book.bookmarks
+        .filter((m) => {
+          const s = sheetOf(m.page + 1)
+          return side === 'before' ? 2 * s < page : 2 * s - 1 > page + 1
+        })
+        .map((m) => (
+          <button className="tab" key={m.page} style={{ background: colorOf(m) }} onClick={() => jumpTo(m.page + 1)} title={`Page ${m.page + 1}`}>
+            {m.name}
+          </button>
+        ))}
+    </div>
+  )
 
   return (
     <div className="reader">
       <div className="toolbar">
         <button className="button" onClick={onClose}>Back to shelf</button>
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Bookmark title (optional)" />
-        <button className="button" onClick={addBookmark}>Add bookmark</button>
+        <button className="button" onClick={toggleBookmark}>{current ? `Remove bookmark (page ${current.page + 1})` : `Bookmark page ${target}`}</button>
       </div>
 
       {error && <p>{error}</p>}
@@ -84,20 +154,16 @@ export default function Reader({ book, onSave, onClose }) {
 
       {pdf && (
         <>
-          <div className="cover">
-            {pages}
-            <div className="tabs">
-              {book.bookmarks.map((mark, i) => (
-                <div className="tab" key={mark.page} style={{ background: COLORS[i % COLORS.length] }}>
-                  <button onClick={() => jumpTo(mark.page)} aria-label={`Go to page ${mark.page + 1}`}>{mark.name}</button>
-                  <button onClick={() => onSave({ ...book, bookmarks: book.bookmarks.filter((m) => m.page !== mark.page) })} aria-label="Remove bookmark">×</button>
-                </div>
-              ))}
+          <div className="stage">
+            <div className="cover">
+              {pages}
+              {rail('before')}
+              {rail('after')}
             </div>
           </div>
           <div className="toolbar">
             <button className="button" onClick={() => flip.current.pageFlip().flipPrev()}>Previous</button>
-            <span>Page {page + 1} of {pdf.numPages}</span>
+            <span>Page {Math.max(1, page)} of {pdf.numPages}</span>
             <button className="button" onClick={() => flip.current.pageFlip().flipNext()}>Next</button>
           </div>
         </>
