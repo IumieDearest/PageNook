@@ -159,6 +159,15 @@ export default function Reader({ book, onSave, onClose }) {
     })
   }, [ready, book.bookmarks])
 
+  // re-measure the pages whenever the book changes size (also after a live code update)
+  useEffect(() => {
+    if (!ready) return
+    const cover = flip.current.pageFlip().getUI().getDistElement().closest('.cover')
+    const watcher = new ResizeObserver(() => flip.current?.pageFlip()?.update())
+    watcher.observe(cover)
+    return () => watcher.disconnect()
+  }, [ready])
+
   // the page to bookmark: the right-hand page (or the left one at the very end)
   const target = pdf ? Math.min(page % 2 ? page : page + 1, pdf.numPages) : 1
   const current = book.bookmarks.find((m) => sheetOf(m.page + 1) === sheetOf(target))
@@ -230,8 +239,8 @@ export default function Reader({ book, onSave, onClose }) {
         <>
           <div className="stage">
             <div className="cover" onPointerDown={handlePress}>
+              <BookShape />
               {pages}
-              <span className="ribbon" />
               {rail('before')}
               {rail('after')}
             </div>
@@ -248,3 +257,31 @@ export default function Reader({ book, onSave, onClose }) {
 }
 
 const COLORS = ['#a8433a', '#3f6e8c', '#5f7d45', '#b07a2a']
+
+// The cover and the stacked page edges, drawn behind the real pages
+function BookShape() {
+  // one sheet of the stack. x = distance from the sides, t = top, b = bottom
+  const sheet = (x, t, b) => `M${x} ${t + 20} Q${x} ${t} ${x + 22} ${t}
+    L455 ${t} Q492 ${t} 500 ${t + 14} Q508 ${t} 545 ${t}
+    L${978 - x} ${t} Q${1000 - x} ${t} ${1000 - x} ${t + 20}
+    L${1000 - x} ${b - 28} Q${1000 - x} ${b} ${968 - x} ${b}
+    L550 ${b} Q512 ${b} 500 ${b + 7} Q488 ${b} 450 ${b}
+    L${x + 32} ${b} Q${x} ${b} ${x} ${b - 28} Z`
+
+  return (
+    <svg className="book-shape" viewBox="0 0 1000 703" preserveAspectRatio="none" aria-hidden="true">
+      {/* dark leather cover */}
+      <path fill="#1d110b" d="M1 24 Q1 3 24 2 L976 2 Q999 3 999 24 L999 672 Q999 690 976 690
+        L545 690 Q510 690 500 700 Q490 690 455 690 L24 690 Q1 690 1 672 Z" />
+      {/* six page edges, each a little smaller than the one below */}
+      {[0, 1, 2, 3, 4, 5].map((n) => (
+        <path key={n} d={sheet(8 + n * 4, 2 + n, 686 - n * 4)}
+          fill={n % 2 ? '#e9b77c' : '#c98a55'} stroke="#8d5530" strokeWidth="1" />
+      ))}
+      {/* the top sheet: it sits under the real pages and dips at the spine like the rest */}
+      <path d={sheet(32, 12, 661)} fill="#f9edcf" />
+      {/* string bookmark hanging from the spine */}
+      <path d="M500 699 C507 714 492 722 486 736" fill="none" stroke="#b9965a" strokeWidth="4" />
+    </svg>
+  )
+}
